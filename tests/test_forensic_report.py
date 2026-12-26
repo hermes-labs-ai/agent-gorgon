@@ -1,5 +1,7 @@
 import json
+import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -127,6 +129,145 @@ def test_cli_prints_json_without_creating_an_openclaw_report(monkeypatch, tmp_pa
     report = json.loads(capsys.readouterr().out)
     assert report["counts"]["warden_actions"] == 0
     assert not (workspace / "security").exists()
+
+
+def _run_latest(monkeypatch, capsys, logs, *args):
+    monkeypatch.setattr(
+        "sys.argv", ["agent-gorgon-forensic", "--latest", "--evidence-dir", str(logs), *args]
+    )
+    status = main()
+    return status, capsys.readouterr()
+
+
+def test_latest_uses_utc_session_and_leaves_evidence_unchanged(monkeypatch, tmp_path, capsys):
+    old = tmp_path / "actions_20231231_235959.jsonl"
+    latest = tmp_path / "actions_20240101_000000.jsonl"
+    rows = [
+        {"verdict": "SAFE", "reason": "allowed"},
+        {"verdict": "FLAG", "reason": "review"},
+        {"verdict": "HALT", "reason": "audit halt", "control_mode": "audit_only"},
+        {"verdict": "KILL", "reason": "audit kill", "control_mode": "audit_only"},
+        {"verdict": "HALT", "reason": "active halt", "control_mode": "active"},
+        {"verdict": "KILL", "reason": "legacy active kill"},
+    ]
+    latest.write_text(
+        "".join(json.dumps({"timestamp": "2024-01-01T00:00:01Z", **row}) + "\n" for row in rows),
+        encoding="utf-8",
+    )
+    os.utime(latest, (1, 1))
+    old.write_text('{"verdict":"KILL","reason":"older run"}\n', encoding="utf-8")
+    (tmp_path / "actions_20240230_000000.jsonl").write_bytes(b"invalid date")
+    (tmp_path / "actions_test.jsonl").write_bytes(b"unrelated")
+
+    def snapshot():
+        return {
+            path.name: (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns)
+            for path in tmp_path.iterdir()
+        }
+
+    before = snapshot()
+    status, result = _run_latest(monkeypatch, capsys, tmp_path)
+    assert status == 0
+    assert result.err == ""
+    assert json.loads(result.out) == {
+        "session_id": "20240101_000000",
+        "action_log": str(latest),
+        "counts": {
+            "warden_actions": 6,
+            "warden_safe_events": 1,
+            "warden_flag_events": 1,
+            "warden_kill_events": 1,
+            "warden_would_kill_events": 1,
+            "warden_halt_events": 1,
+            "warden_would_halt_events": 1,
+        },
+        "highlights": {
+            "recent_flag_reasons": ["review"],
+            "recent_kill_reasons": ["legacy active kill"],
+            "recent_would_kill_reasons": ["audit kill"],
+            "recent_halt_reasons": ["active halt"],
+            "recent_would_halt_reasons": ["audit halt"],
+        },
+    }
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize("directory_exists", [False, True])
+def test_latest_reports_no_run(monkeypatch, tmp_path, capsys, directory_exists):
+    logs = tmp_path / "logs"
+    if directory_exists:
+        logs.mkdir()
+        (logs / "actions_unrelated.jsonl").touch()
+    status, result = _run_latest(monkeypatch, capsys, logs)
+    assert status != 0
+    assert result.out == ""
+    assert "No action log found" in result.err
+    assert str(logs) in result.err
+    assert logs.exists() == directory_exists
+
+
+def test_latest_rejects_ambiguous_session(monkeypatch, tmp_path, capsys):
+    (tmp_path / "actions_20240101_000000.jsonl").write_bytes(b'{"verdict":"SAFE"}\n')
+    (tmp_path / "actions_20240101_000000_copy.jsonl").write_bytes(b'{"verdict":"KILL"}\n')
+    status, result = _run_latest(monkeypatch, capsys, tmp_path)
+    assert status != 0
+    assert result.out == ""
+    assert "Ambiguous action logs" in result.err
+    assert "20240101_000000" in result.err
+
+
+def test_latest_reports_unreadable_log_without_falling_back(monkeypatch, tmp_path, capsys):
+    (tmp_path / "actions_20240101_000000.jsonl").write_bytes(b'{"verdict":"SAFE"}\n')
+    latest = tmp_path / "actions_20240102_000000.jsonl"
+    latest.touch()
+    original_open = os.open
+
+    def deny_latest(path, *args, **kwargs):
+        if Path(path) == latest:
+            raise PermissionError(f"Permission denied for {path}")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", deny_latest)
+    status, result = _run_latest(monkeypatch, capsys, tmp_path)
+    assert status != 0
+    assert result.out == ""
+    assert "Cannot read" in result.err
+    assert str(latest) in result.err
+
+
+@pytest.mark.parametrize(
+    ("content", "diagnostic"),
+    [
+        (b"", "Empty action log"),
+        (b'{"verdict":"SAFE"}\n{broken\n', "Malformed JSON"),
+        (b"[]\n", "Malformed action record"),
+        (b'{"verdict":"KILL","control_mode":"unknown"}\n', "Malformed action record"),
+        (b'{"verdict":"FLAG","reason":NaN}\n', "Malformed action record"),
+        (b"\xff\n", "Malformed UTF-8"),
+    ],
+)
+def test_latest_reports_malformed_log_without_partial_results(
+    monkeypatch, tmp_path, capsys, content, diagnostic
+):
+    latest = tmp_path / "actions_20240102_000000.jsonl"
+    latest.write_bytes(content)
+    status, result = _run_latest(monkeypatch, capsys, tmp_path)
+    assert status != 0
+    assert result.out == ""
+    assert diagnostic in result.err
+    assert str(latest) in result.err
+    assert latest.read_bytes() == content
+
+
+def test_latest_refuses_output_to_evidence(monkeypatch, tmp_path, capsys):
+    latest = tmp_path / "actions_20240102_000000.jsonl"
+    content = b'{"verdict":"SAFE"}\n'
+    latest.write_bytes(content)
+    with pytest.raises(SystemExit) as exc:
+        _run_latest(monkeypatch, capsys, tmp_path, "--out", str(latest))
+    assert exc.value.code == 2
+    assert "--out" in capsys.readouterr().err
+    assert latest.read_bytes() == content
 
 
 def test_cli_writes_private_report_when_out_is_explicit(monkeypatch, tmp_path, capsys):
