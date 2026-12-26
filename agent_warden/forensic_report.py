@@ -163,7 +163,7 @@ def gather(inp: Inputs) -> dict[str, Any]:
 
 
 def _control_summary(
-    actions: list[dict[str, Any]],
+    actions: list[dict[str, Any]], *, latest: bool = False
 ) -> tuple[dict[str, int], dict[str, list[Any]]]:
     kill_actions = [
         action
@@ -196,11 +196,13 @@ def _control_summary(
         "warden_halt_events": len(halt_actions),
         "warden_would_halt_events": len(would_halt_actions),
     }
+    # The historical report retains its original first-ten sample.
+    window = slice(-10, None) if latest else slice(10)
     reasons = {
-        "recent_kill_reasons": [a.get("reason") for a in kill_actions[:10]],
-        "recent_would_kill_reasons": [a.get("reason") for a in would_kill_actions[:10]],
-        "recent_halt_reasons": [a.get("reason") for a in halt_actions[:10]],
-        "recent_would_halt_reasons": [a.get("reason") for a in would_halt_actions[:10]],
+        "recent_kill_reasons": [a.get("reason") for a in kill_actions[window]],
+        "recent_would_kill_reasons": [a.get("reason") for a in would_kill_actions[window]],
+        "recent_halt_reasons": [a.get("reason") for a in halt_actions[window]],
+        "recent_would_halt_reasons": [a.get("reason") for a in would_halt_actions[window]],
     }
     return counts, reasons
 
@@ -223,7 +225,9 @@ def _latest_action_log(log_dir: Path) -> tuple[str, Path]:
             continue
         sibling_prefixes = (f"{path.stem}_", f"{path.stem}-", f"{path.stem}.")
         if any(
-            other.suffix == ".jsonl" and other.stem.startswith(sibling_prefixes)
+            other.suffix == ".jsonl"
+            and other.stem.startswith(sibling_prefixes)
+            and other.is_file()
             for other in entries
         ):
             raise ValueError(f"Ambiguous action logs for UTC session {session_id} in {log_dir}")
@@ -240,7 +244,7 @@ def gather_latest(log_dir: Path) -> dict[str, Any]:
         raise ValueError(f"Malformed UTF-8 in {path}") from exc
     if not actions:
         raise ValueError(f"Empty action log: {path}")
-    control_counts, control_reasons = _control_summary(actions)
+    control_counts, control_reasons = _control_summary(actions, latest=True)
     flags = [a for a in actions if a["verdict"] == "FLAG"]
     return {
         "session_id": session_id,
@@ -252,7 +256,7 @@ def gather_latest(log_dir: Path) -> dict[str, Any]:
             **control_counts,
         },
         "highlights": {
-            "recent_flag_reasons": [a.get("reason") for a in flags[:10]],
+            "recent_flag_reasons": [a.get("reason") for a in flags[-10:]],
             **control_reasons,
         },
     }

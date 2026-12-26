@@ -194,6 +194,39 @@ def test_latest_uses_utc_session_and_leaves_evidence_unchanged(monkeypatch, tmp_
     assert snapshot() == before
 
 
+def test_latest_keeps_last_ten_reasons_per_category_in_log_order(monkeypatch, tmp_path, capsys):
+    categories = {
+        "flag": ("FLAG", "active"),
+        "kill": ("KILL", "active"),
+        "would_kill": ("KILL", "audit_only"),
+        "halt": ("HALT", "active"),
+        "would_halt": ("HALT", "audit_only"),
+    }
+    now = datetime.now(timezone.utc).isoformat()
+    log = tmp_path / "actions_20240101_000000.jsonl"
+    with log.open("w", encoding="utf-8") as stream:
+        for i in range(13):
+            for category, (verdict, mode) in categories.items():
+                row = {
+                    "timestamp": now,
+                    "verdict": verdict,
+                    "control_mode": mode,
+                    "reason": f"{category} {i}",
+                }
+                stream.write(json.dumps(row) + "\n")
+
+    status, result = _run_latest(monkeypatch, capsys, tmp_path)
+    assert status == 0
+    latest = json.loads(result.out)
+    historical = gather(Inputs(workspace=tmp_path, sysmond_logs=tmp_path, last_hours=1))
+    for category in categories:
+        key = f"recent_{category}_reasons"
+        assert latest["counts"][f"warden_{category}_events"] == 13
+        assert latest["highlights"][key] == [f"{category} {i}" for i in range(3, 13)]
+        if category != "flag":
+            assert historical["highlights"][key] == [f"{category} {i}" for i in range(10)]
+
+
 @pytest.mark.parametrize("directory_exists", [False, True])
 def test_latest_reports_no_run(monkeypatch, tmp_path, capsys, directory_exists):
     logs = tmp_path / "logs"
@@ -217,6 +250,23 @@ def test_latest_rejects_ambiguous_session(monkeypatch, tmp_path, capsys, suffix)
     assert result.out == ""
     assert "Ambiguous action logs" in result.err
     assert "20240101_000000" in result.err
+
+
+def test_latest_ignores_suffixed_directories_but_rejects_selected_directory(
+    monkeypatch, tmp_path, capsys
+):
+    (tmp_path / "actions_20240101_000000.jsonl").write_bytes(b'{"verdict":"SAFE"}\n')
+    (tmp_path / "actions_20240101_000000_copy.jsonl").mkdir()
+    status, result = _run_latest(monkeypatch, capsys, tmp_path)
+    assert status == 0
+    assert json.loads(result.out)["counts"]["warden_safe_events"] == 1
+
+    newest = tmp_path / "actions_20240102_000000.jsonl"
+    newest.mkdir()
+    status, result = _run_latest(monkeypatch, capsys, tmp_path)
+    assert status != 0
+    assert result.out == ""
+    assert str(newest) in result.err
 
 
 def test_latest_reports_unreadable_log_without_falling_back(monkeypatch, tmp_path, capsys):
