@@ -139,7 +139,7 @@ agent-gorgon-forensic --latest
 
 `--latest` uses the greatest UTC start time in a valid `actions_YYYYMMDD_HHMMSS.jsonl` filename. If you used `agent-gorgon run --log-dir`, pass that directory to `--evidence-dir`. The report includes the session ID, log path, action counts, and up to ten reasons per flag or control category. Audit-only HALT and KILL verdicts appear under `warden_would_halt_events` and `warden_would_kill_events` with their own reasons.
 
-This mode writes only to stdout. It exits with a diagnostic on stderr if the log is missing, unreadable, empty, or malformed, or if several JSONL filenames share the newest session ID. Session IDs have one-second precision. Runs that share a single file contribute to the same summary.
+This mode writes only to stdout. It exits with a diagnostic on stderr if the log is missing, unreadable, empty, or malformed. A second JSONL file with the same session ID followed by `_`, `-`, or `.` makes the selection ambiguous. Session IDs have one-second precision. Runs that share a single file contribute to the same summary.
 
 Generate a structured incident report from recent evidence:
 

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_warden.forensic_report import Inputs, gather, main, parse_ts
+from agent_warden.forensic_report import Inputs, gather, main, parse_ts, read_jsonl
 
 
 def test_parse_ts_accepts_iso_and_zulu():
@@ -157,6 +157,8 @@ def test_latest_uses_utc_session_and_leaves_evidence_unchanged(monkeypatch, tmp_
     os.utime(latest, (1, 1))
     old.write_text('{"verdict":"KILL","reason":"older run"}\n', encoding="utf-8")
     (tmp_path / "actions_20240230_000000.jsonl").write_bytes(b"invalid date")
+    (tmp_path / "actions_20240101_0000001.jsonl").write_bytes(b"seven digits")
+    (tmp_path / "actions_20240101_000000copy.jsonl").write_bytes(b"no delimiter")
     (tmp_path / "actions_test.jsonl").write_bytes(b"unrelated")
 
     def snapshot():
@@ -206,9 +208,10 @@ def test_latest_reports_no_run(monkeypatch, tmp_path, capsys, directory_exists):
     assert logs.exists() == directory_exists
 
 
-def test_latest_rejects_ambiguous_session(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("suffix", ["_copy", "-copy", ".copy"])
+def test_latest_rejects_ambiguous_session(monkeypatch, tmp_path, capsys, suffix):
     (tmp_path / "actions_20240101_000000.jsonl").write_bytes(b'{"verdict":"SAFE"}\n')
-    (tmp_path / "actions_20240101_000000_copy.jsonl").write_bytes(b'{"verdict":"KILL"}\n')
+    (tmp_path / f"actions_20240101_000000{suffix}.jsonl").write_bytes(b'{"verdict":"KILL"}\n')
     status, result = _run_latest(monkeypatch, capsys, tmp_path)
     assert status != 0
     assert result.out == ""
@@ -233,6 +236,35 @@ def test_latest_reports_unreadable_log_without_falling_back(monkeypatch, tmp_pat
     assert result.out == ""
     assert "Cannot read" in result.err
     assert str(latest) in result.err
+
+
+@pytest.mark.parametrize("operation", ["fstat", "fdopen"])
+def test_latest_closes_descriptor_on_open_failure(monkeypatch, tmp_path, operation):
+    latest = tmp_path / "actions_20240102_000000.jsonl"
+    latest.touch()
+    opened = []
+
+    def fail(fd, *args, **kwargs):
+        opened.append(fd)
+        raise OSError("open failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, operation, fail)
+        with pytest.raises(OSError, match="open failed"):
+            read_jsonl(latest, strict=True)
+    with pytest.raises(OSError):
+        os.fstat(opened[0])
+
+
+def test_latest_rejects_duplicate_control_mode_only_in_strict_reader(monkeypatch, tmp_path, capsys):
+    latest = tmp_path / "actions_20240102_000000.jsonl"
+    latest.write_bytes(b'{"verdict":"KILL","control_mode":"audit_only","control_mode":"active"}\n')
+    status, result = _run_latest(monkeypatch, capsys, tmp_path)
+    assert status != 0
+    assert result.out == ""
+    assert "duplicate JSON object key" in result.err
+    assert f"{latest}:1" in result.err
+    assert read_jsonl(latest)[0]["control_mode"] == "active"
 
 
 @pytest.mark.parametrize(

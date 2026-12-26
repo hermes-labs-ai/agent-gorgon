@@ -27,16 +27,26 @@ def parse_ts(v: str | None) -> datetime | None:
         return None
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON object key")
+    return obj
+
+
 def read_jsonl(path: Path, *, strict: bool = False) -> list[dict[str, Any]]:
     if not strict and not path.exists():
         return []
     if strict:
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         fd = os.open(path, flags)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(f"Expected a regular action log: {path}")
+            source = os.fdopen(fd, "r", encoding="utf-8")
+        except Exception:
             os.close(fd)
-            raise OSError(f"Expected a regular action log: {path}")
-        source = os.fdopen(fd, "r", encoding="utf-8")
+            raise
     else:
         source = path.open("r", encoding="utf-8")
     out: list[dict[str, Any]] = []
@@ -46,10 +56,10 @@ def read_jsonl(path: Path, *, strict: bool = False) -> list[dict[str, Any]]:
             if not line:
                 continue
             try:
-                row = json.loads(line)
+                row = json.loads(line, object_pairs_hook=_unique_object if strict else None)
             except (ValueError, RecursionError) as exc:
                 if strict:
-                    raise ValueError(f"Malformed JSON in {path}:{number}") from exc
+                    raise ValueError(f"Malformed JSON in {path}:{number}: {exc}") from exc
                 continue
             if strict and (
                 not isinstance(row, dict)
@@ -211,8 +221,9 @@ def _latest_action_log(log_dir: Path) -> tuple[str, Path]:
             datetime.strptime(session_id, "%Y%m%d_%H%M%S")
         except ValueError:
             continue
+        sibling_prefixes = (f"{path.stem}_", f"{path.stem}-", f"{path.stem}.")
         if any(
-            other != path and other.name.startswith(path.stem) and other.suffix == ".jsonl"
+            other.suffix == ".jsonl" and other.stem.startswith(sibling_prefixes)
             for other in entries
         ):
             raise ValueError(f"Ambiguous action logs for UTC session {session_id} in {log_dir}")
@@ -297,7 +308,8 @@ def main() -> int:
         "--latest",
         action="store_true",
         help="Print a JSON summary of the action log with the greatest UTC session ID "
-        "in actions_YYYYMMDD_HHMMSS.jsonl (stdout only)",
+        "in actions_YYYYMMDD_HHMMSS.jsonl (stdout only). Runs started in the same "
+        "second and recorded in one file are summarized together.",
     )
     ap.add_argument(
         "--out",
