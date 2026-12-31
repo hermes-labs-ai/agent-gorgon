@@ -127,8 +127,24 @@ def test_cli_prints_json_without_creating_an_openclaw_report(monkeypatch, tmp_pa
 
     assert main() == 0
     report = json.loads(capsys.readouterr().out)
+    assert report["window_hours"] == 24
     assert report["counts"]["warden_actions"] == 0
     assert not (workspace / "security").exists()
+
+
+@pytest.mark.parametrize(
+    "options", [("--latest", "--last-hours", "24"), ("--last-hours=24", "--latest")]
+)
+def test_latest_rejects_explicit_default_window(monkeypatch, capsys, tmp_path, options):
+    monkeypatch.setattr(
+        "sys.argv", ["agent-gorgon-forensic", "--evidence-dir", str(tmp_path), *options]
+    )
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "--latest" in result.err and "--last-hours" in result.err
 
 
 def _run_latest(monkeypatch, capsys, logs, *args):

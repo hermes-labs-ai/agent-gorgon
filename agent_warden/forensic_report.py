@@ -307,7 +307,8 @@ def main() -> int:
         help="Directory containing actions_*.jsonl and incidents/",
     )
     mode = ap.add_mutually_exclusive_group()
-    mode.add_argument("--last-hours", type=int, default=24)
+    # Older argparse versions treat an explicit value equal to the default as omitted.
+    mode.add_argument("--last-hours", type=int)
     mode.add_argument(
         "--latest",
         action="store_true",
@@ -337,7 +338,7 @@ def main() -> int:
         inp = Inputs(
             workspace=Path(args.workspace),
             sysmond_logs=Path(args.sysmond_logs),
-            last_hours=args.last_hours,
+            last_hours=24 if args.last_hours is None else args.last_hours,
         )
         report = gather(inp)
 
