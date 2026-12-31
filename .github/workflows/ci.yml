@@ -7,7 +7,8 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # The Python 3.9 matrix entry needs an image with a matching setup-python build.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
