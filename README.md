@@ -131,16 +131,18 @@ Default evidence locations include:
 - `~/.local/share/agent-gorgon/logs/actions_*.jsonl`
 - `~/.local/share/agent-gorgon/logs/incidents/*.json`
 
-To see what happened in the latest recorded run, print its action summary as JSON. Release 0.3.1 does not have `--latest` yet, so install the current source first (this needs Git):
+To see what happened in the latest recorded run, print its action summary as JSON. Release 0.3.1 does not have `--latest` yet, so install the current source in a separate virtual environment (this needs Git):
 
 ```bash
-python -m pip install --force-reinstall "git+https://github.com/hermes-labs-ai/agent-gorgon.git"
+python3 -m venv ~/.venvs/agent-gorgon-latest
+source ~/.venvs/agent-gorgon-latest/bin/activate
+python -m pip install "git+https://github.com/hermes-labs-ai/agent-gorgon.git"
 agent-gorgon-forensic --latest
 ```
 
-This replaces the copy that pip installed in the same Python environment. Keep `--force-reinstall`. The source is also numbered 0.3.1, so without it pip keeps the old copy. If you installed with Homebrew, run both commands in an activated Python virtual environment. Your Homebrew copy stays unchanged.
+Your existing pip or Homebrew install and your other projects stay unchanged. `--latest` also reads the runs that your existing copy recorded.
 
-To stay on 0.3.1, use the `--last-hours` report below. It covers all runs in that period.
+To stay on 0.3.1, use the `--last-hours` report below. It covers the runs from that period in the folder given by `--evidence-dir`, not runs saved elsewhere with `--log-dir`.
 
 `--latest` uses the greatest UTC start time in a valid `actions_YYYYMMDD_HHMMSS.jsonl` filename. If you used `agent-gorgon run --log-dir`, pass that directory to `--evidence-dir`. The report includes the session ID, log path, and action counts. Each flag or control category shows its last ten reasons in log order, or all reasons if there are fewer. Audit-only HALT and KILL verdicts appear under `warden_would_halt_events` and `warden_would_kill_events` with their own reasons.
 
